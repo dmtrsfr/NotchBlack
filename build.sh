@@ -13,7 +13,7 @@ APP="NotchBlack.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 
-swiftc -O Sources/main.swift -o "$APP/Contents/MacOS/NotchBlack"
+swiftc -O Sources/*.swift -o "$APP/Contents/MacOS/NotchBlack"
 
 # Make the app icon from docs/icon.png (1024x1024) using the macOS sips and iconutil tools.
 mkdir -p "$APP/Contents/Resources"

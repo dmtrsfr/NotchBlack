@@ -47,7 +47,7 @@ Click the menu bar icon to open the menu:
 
 | Item | What it does |
 | --- | --- |
-| Hide Notch | Turns the black menu bar on or off. Turning it off restores your wallpaper. |
+| Hide Notch | Turns the black menu bar on or off. Turning it off removes the black strip. |
 | Round Corners | Off, Small, Medium or Large |
 | Hide App Menus | Hides the app menus until you hover left of the notch |
 | Hide Menu Bar Icons | Hides status icons, except Control Center and the clock, until you hover right of the notch |
@@ -64,12 +64,13 @@ Because each local build has a new signature, macOS may forget the permission af
 
 ## How it works
 
-- **Black bar.** Like TopNotch, NotchBlack saves a copy of your wallpaper with a black strip the height of the menu bar, and sets that copy as your desktop picture. macOS then draws the menu bar on black and switches its text to white. Your original wallpaper is never modified, and turning Hide Notch off puts it back.
+- **Black bar.** Like TopNotch, NotchBlack saves a copy of your wallpaper with a black strip the height of the menu bar, and sets that copy as your desktop picture. macOS then draws the menu bar on black and switches its text to white. The app reads the selected display and Space from the wallpaper settings. It resolves the actual picture file, matching Golden Gate artwork, or Tahoe appearance before drawing. If it cannot identify the choice, it leaves the desktop alone.
 - **Corners and strips.** These are small borderless windows just above the menu bar's window level. They ignore mouse clicks, appear on every desktop, and hide themselves in full-screen apps.
 
 ## Known limitations
 
-- **Dynamic or animated wallpapers become a still image** while Hide Notch is on. Some built-in macOS wallpapers, including Golden Gate, are drawn by the system and can't be read as an image. Use a regular image file as your wallpaper.
+- **Apple wallpapers.** Golden Gate and Tahoe use a still of the selected artwork. In Automatic mode the app follows light and dark appearance. Turning off Hide Notch removes the strip. To restore Apple’s native animation, turn off Hide Notch and reselect the wallpaper in System Settings.
+- **Other system-rendered wallpapers.** For a provider such as Sequoia, optional Screen Recording access lets the app request only the wallpaper window on the notched display. With access off, the selected wallpaper stays in place. Unsupported or ambiguous selections are left alone.
 - **Brief notch on the lock screen.** The notch shows briefly on the lock screen and the login screen, because apps can't draw there.
 - **Screen recorders may hide the app name.** If a recorder excludes itself from the recording while it owns the menu bar, its name and menus disappear from the video. For example, Recordly does this when "Hide HUD from recordings" is on. Click into the app you're recording after you start.
 
@@ -95,7 +96,7 @@ Yes, turn on **Hide App Menus**. The Apple logo and the active app's name stay v
 
 ### Does it work with my own wallpaper?
 
-Yes. NotchBlack uses whatever wallpaper you've set and updates within a couple of seconds when you change it. Use a regular image file. Dynamic and animated wallpapers become a still image, and some built-in ones can't be read.
+Choose a picture in System Settings. NotchBlack follows changes on the notched display. The Apple wallpaper limitations above apply to system-rendered choices.
 
 ### Is it free? Does it collect data?
 
