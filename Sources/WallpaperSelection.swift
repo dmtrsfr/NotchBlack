@@ -15,6 +15,12 @@ struct WallpaperSelection: Codable {
     let variant: String
 
     var scopeKey: String { "\(displayKey):\(spaceID)" }
+    /// Wallpapers that macOS draws live, such as Sequoia and Macintosh, have no picture to read.
+    /// File-backed ones only wait for their file (a download, for example).
+    var needsCapture: Bool {
+        sourceURL == nil && !["com.apple.wallpaper.choice.image", "com.apple.wallpaper.choice.aerials",
+                              "com.apple.wallpaper.choice.dynamic"].contains(provider)
+    }
     var key: String {
         [scopeKey, provider, configuration.base64EncodedString(),
          options?.base64EncodedString() ?? "", variant].joined(separator: "|")
@@ -30,6 +36,10 @@ struct WallpaperSelection: Codable {
     private static let wallpaperSupport = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/com.apple.wallpaper")
     private static let legacySpace = "legacy-display"
+    private static let desktopPictures = URL(fileURLWithPath: "/System/Library/Desktop Pictures")
+    /// macOS downloads the full pictures behind `.madesktop` entries here.
+    private static let downloadedPictures = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/com.apple.mobileAssetDesktop")
     private static let aerialAssets: [[String: Any]] = {
         let url = systemExtensions.appendingPathComponent("WallpaperAerialsExtension.appex/Contents/Resources/entries.json")
         guard let data = try? Data(contentsOf: url),
@@ -123,7 +133,37 @@ struct WallpaperSelection: Codable {
             guard let frame = try? await generator.image(at: .zero) else { return nil }
             return NSImage(cgImage: frame.image, size: .zero)
         }
-        return NSImage(contentsOf: sourceURL)
+        return Self.still(at: sourceURL, dark: variant == "dark")
+    }
+
+    /// A dynamic `.heic` holds several pictures. Take the one macOS shows for the light or
+    /// dark appearance; a single picture is returned as is.
+    static func still(at url: URL, dark: Bool) -> NSImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return NSImage(contentsOf: url) }
+        let count = CGImageSourceGetCount(source)
+        guard count > 1 else { return NSImage(contentsOf: url) }
+        var index = dark ? count - 1 : 0
+        if let metadata = CGImageSourceCopyMetadataAtIndex(source, 0, nil) {
+            func value(_ name: String) -> Dictionary? {
+                guard let tag = CGImageMetadataCopyTagWithPath(metadata, nil, "apple_desktop:\(name)" as CFString),
+                      let text = CGImageMetadataTagCopyValue(tag) as? String,
+                      let data = Data(base64Encoded: text) else { return nil }
+                return dictionary(data)
+            }
+            let solar = value("solar")
+            if let pair = value("apr") ?? solar?["ap"] as? Dictionary, let i = pair[dark ? "d" : "l"] as? Int {
+                index = i
+            } else if let frames = solar?["si"] as? [Dictionary] {
+                // Without a light and dark pair, take the frame with the sun highest or lowest.
+                func altitude(_ frame: Dictionary) -> Double {
+                    (frame["a"] as? NSNumber)?.doubleValue ?? Double(frame["a"] as? String ?? "") ?? 0
+                }
+                let sorted = frames.sorted { altitude($0) < altitude($1) }
+                if let pick = dark ? sorted.first : sorted.last, let i = pick["i"] as? Int { index = i }
+            }
+        }
+        guard index >= 0, index < count, let image = CGImageSourceCreateImageAtIndex(source, index, nil) else { return nil }
+        return NSImage(cgImage: image, size: .zero)
     }
 
     private static var isDark: Bool {
@@ -207,10 +247,28 @@ struct WallpaperSelection: Codable {
             variant = appearance
             let file = appearance == "dark" ? "TahoeDark.heic" : "TahoeLight.heic"
             url = systemExtensions.appendingPathComponent("NeptuneOneWallpaper.appex/Contents/Resources/\(file)")
-        case "com.apple.wallpaper.choice.sequoia":
-            // This Metal provider has 214×130 thumbnails and no still at display resolution.
-            // The caller may capture the live wallpaper layer when that access is available.
+        case "com.apple.wallpaper.choice.dynamic":
+            // A built-in picture: a `.heic` file, or a `.madesktop` entry whose picture is downloaded on demand.
             variant = appearance
+            if let details = config["url"] as? Dictionary, let path = details["relative"] as? String,
+               let file = URL(string: path), file.isFileURL {
+                if file.pathExtension.lowercased() == "madesktop" {
+                    let entry = (try? Data(contentsOf: file)).flatMap(dictionary)
+                    let name = entry?["mobileAssetID"] as? String ?? file.deletingPathExtension().lastPathComponent
+                    url = downloadedPictures.appendingPathComponent(name + ".heic")
+                } else {
+                    url = file
+                }
+            }
+        case "com.apple.wallpaper.choice.sonoma":
+            // The animated Sonoma has a matching light and dark still.
+            variant = appearance
+            url = desktopPictures.appendingPathComponent("Sonoma.heic")
+        case "com.apple.wallpaper.choice.ventura", "com.apple.wallpaper.choice.monterey":
+            // The animated graphics have matching stills once their dynamic versions are downloaded.
+            variant = appearance
+            let name = provider.hasSuffix("ventura") ? "Ventura Graphic" : "Monterey Graphic"
+            url = downloadedPictures.appendingPathComponent(name + ".heic")
         case "com.apple.wallpaper.choice.aerials":
             if let rawID = config["assetID"] as? String, let id = UUID(uuidString: rawID)?.uuidString {
                 let group = aerialAssets.filter { ($0["subcategories"] as? [String])?.contains(id) == true }

@@ -13,6 +13,7 @@ Follow me on X for more stuff: [@dimasiefier](https://x.com/dimasiefier)
 ## Features
 
 - **Black menu bar.** The notch blends into a solid black strip across the top of the screen.
+- **Works with your wallpaper.** Your own pictures and Apple's built-in wallpapers, including Golden Gate, Tahoe, Sonoma and the dynamic ones. See [Wallpapers](#wallpapers).
 - **Rounded corners.** Black rounded corners just below the menu bar, in Small, Medium or Large.
 - **Hide App Menus.** Covers File, Edit, View and the rest of the app menus while keeping the Apple logo and the app name visible. Hover the menu bar to the left of the notch and they fade back in.
 - **Hide Menu Bar Icons.** Covers the status icons to the right of the notch, keeping only Control Center and the clock. Hover to the right of the notch to show them. This can replace a menu bar manager like Bartender, Ice or Thaw.
@@ -53,6 +54,7 @@ Click the menu bar icon to open the menu:
 | Hide Menu Bar Icons | Hides status icons, except Control Center and the clock, until you hover right of the notch |
 | Launch at Login | Starts NotchBlack automatically. The app must be in `/Applications`. |
 | Accessibility | Shows whether Accessibility access is on. Click it to fix. |
+| Allow wallpaper capture… *(only with a live wallpaper)* | Appears if you choose a live wallpaper, such as Sequoia, but declined Screen Recording access. Click it to grant access. |
 
 ### Accessibility permission
 
@@ -62,15 +64,37 @@ Grant it in **System Settings → Privacy & Security → Accessibility**.
 
 Because each local build has a new signature, macOS may forget the permission after you rebuild. If the strips start landing in slightly the wrong place, remove NotchBlack from the list with **–** and add it again.
 
+### Screen Recording permission
+
+NotchBlack asks for Screen Recording only when you choose a live wallpaper, such as Sequoia or Macintosh. macOS draws these on the fly and keeps no picture of them, so the app takes one snapshot of the wallpaper window. It never captures other windows, and the snapshot stays on your Mac.
+
+If you don't grant it, everything else works and the live wallpaper stays as it is, without the black strip. To grant it later, click **Allow wallpaper capture…** in the menu, or go to **System Settings → Privacy & Security → Screen & System Audio Recording**.
+
+## Wallpapers
+
+While Hide Notch is on, the wallpaper becomes a still picture with the black strip. In Automatic mode, the picture follows light and dark appearance.
+
+| Wallpaper | Works | Notes |
+| --- | --- | --- |
+| Your own pictures and photos | Yes | |
+| Golden Gate, Tahoe, Sonoma | Yes | |
+| Dynamic wallpapers (Grid, Chroma, Big Sur, Ventura Graphic and others) | Yes | If macOS is still downloading the wallpaper, the strip appears once the download finishes |
+| Sequoia, Macintosh and other live wallpapers | With Screen Recording | Without it, the wallpaper stays as it is |
+| Shuffle | No | The wallpaper is left as it is |
+
+After you change the wallpaper, macOS shows it first. For a second or two the menu bar looks like standard macOS, without the black strip, rounded corners or hidden menus and icons. Then they all appear together.
+
+To get an Apple wallpaper's animation back, turn off Hide Notch and choose the wallpaper again in System Settings.
+
 ## How it works
 
-- **Black bar.** Like TopNotch, NotchBlack saves a copy of your wallpaper with a black strip the height of the menu bar, and sets that copy as your desktop picture. macOS then draws the menu bar on black and switches its text to white. The app reads the selected display and Space from the wallpaper settings. It resolves the actual picture file, matching Golden Gate artwork, or Tahoe appearance before drawing. If it cannot identify the choice, it leaves the desktop alone.
-- **Corners and strips.** These are small borderless windows just above the menu bar's window level. They ignore mouse clicks, appear on every desktop, and hide themselves in full-screen apps.
+- **Black bar.** Like TopNotch, NotchBlack saves a copy of your wallpaper with a black strip the height of the menu bar, and sets that copy as your desktop picture. macOS then draws the menu bar on black and switches its text to white. To find the picture, the app reads which wallpaper is selected for each display and desktop in macOS's wallpaper settings. If it can't tell which wallpaper is selected, it leaves the desktop alone.
+- **Corners and strips.** These are small borderless windows just above the menu bar's window level. They ignore mouse clicks, appear on every desktop, and hide themselves in full-screen apps. They only appear once the black strip is in place.
 
 ## Known limitations
 
-- **Apple wallpapers.** Golden Gate and Tahoe use a still of the selected artwork. In Automatic mode the app follows light and dark appearance. Turning off Hide Notch removes the strip. To restore Apple’s native animation, turn off Hide Notch and reselect the wallpaper in System Settings.
-- **Other system-rendered wallpapers.** For a provider such as Sequoia, optional Screen Recording access lets the app request only the wallpaper window on the notched display. With access off, the selected wallpaper stays in place. Unsupported or ambiguous selections are left alone.
+- **Wallpapers become still.** Animated and dynamic wallpapers stop moving while Hide Notch is on. See [Wallpapers](#wallpapers).
+- **A short delay after you change the wallpaper.** The black strip appears a second or two after the new wallpaper.
 - **Brief notch on the lock screen.** The notch shows briefly on the lock screen and the login screen, because apps can't draw there.
 - **Screen recorders may hide the app name.** If a recorder excludes itself from the recording while it owns the menu bar, its name and menus disappear from the video. For example, Recordly does this when "Hide HUD from recordings" is on. Click into the app you're recording after you start.
 
@@ -96,11 +120,11 @@ Yes, turn on **Hide App Menus**. The Apple logo and the active app's name stay v
 
 ### Does it work with my own wallpaper?
 
-Choose a picture in System Settings. NotchBlack follows changes on the notched display. The Apple wallpaper limitations above apply to system-rendered choices.
+Yes. Choose any picture or Apple wallpaper in System Settings, and NotchBlack updates within a couple of seconds. Live wallpapers like Sequoia need Screen Recording access. See [Wallpapers](#wallpapers).
 
 ### Is it free? Does it collect data?
 
-It's free and open source under the MIT license. It has no network access, analytics or accounts. All it does is draw on your screen.
+It's free and open source under the MIT license. It has no network access, analytics or accounts. All it does is draw on your screen. Wallpaper snapshots stay on your Mac.
 
 ### Does it work on macOS 26 Tahoe, Sequoia or Sonoma?
 
@@ -108,7 +132,7 @@ It's built for macOS 27 and should run on macOS 13 and later, but older versions
 
 ## Uninstall
 
-1. Choose **Quit NotchBlack** from its menu. Turn off Hide Notch first if you want your original wallpaper back.
+1. Turn off Hide Notch to remove the black strip. For an Apple wallpaper, choose it again in System Settings to get its animation back. Then choose **Quit NotchBlack** from the menu.
 2. Delete `/Applications/NotchBlack.app`.
 3. Optionally, remove its data:
 
