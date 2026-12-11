@@ -4,6 +4,7 @@
 
 import AppKit
 import ApplicationServices
+import CryptoKit
 import ServiceManagement
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -27,11 +28,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var fullScreenSignature = ""
     private var fullScreenTimer: Timer?
     private var inFullScreen = false
+    private var stripScreens = Set<String>() // notched screens whose desktop already shows the black strip
+    private var storeChecked: Date?
     private var fullScreenChecked = Date.distantPast
     private var menuBarOwnerObservation: NSKeyValueObservation?
     private var timer: Timer?
-    private var failed: [String: String] = [:] // screen key -> wallpaper path we couldn't read
     private let defaults = UserDefaults.standard
+    private var observed: [String: (key: String, time: Date)] = [:]
+    private var inFlight = Set<String>()
+    private var retryAfter: [String: Date] = [:]
+    private var statusText = "Reading wallpaper selection…"
+    private var askedForCapture = false
+    private let captureItem = NSMenuItem(title: "Allow wallpaper capture…", action: #selector(allowCapture), keyEquivalent: "")
+
+    private struct SavedPicture: Codable {
+        let selection: WallpaperSelection
+        let cleanURL: URL
+        let decorated: Bool
+        let renderKey: String
+    }
+
+    private var saved: [String: SavedPicture] {
+        get { defaults.data(forKey: "savedPictures").flatMap { try? JSONDecoder().decode([String: SavedPicture].self, from: $0) } ?? [:] }
+        set { if let data = try? JSONEncoder().encode(newValue) { defaults.set(data, forKey: "savedPictures") } }
+    }
 
     private var enabled: Bool {
         get { defaults.object(forKey: "enabled") as? Bool ?? true }
@@ -56,12 +76,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var fadeFullScreen: Bool {
         get { defaults.object(forKey: "fadeFullScreen") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "fadeFullScreen") }
-    }
-
-    /// generated file path -> original wallpaper path
-    private var originals: [String: String] {
-        get { defaults.dictionary(forKey: "originals") as? [String: String] ?? [:] }
-        set { defaults.set(newValue, forKey: "originals") }
     }
 
     private let outputDir: URL = {
@@ -111,6 +125,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(loginItem)
         menu.addItem(.separator())
         menu.addItem(infoItem)
+        captureItem.target = self
+        captureItem.isHidden = true
+        menu.addItem(captureItem)
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit NotchBlack", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         statusItem.menu = menu
@@ -124,6 +141,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         // Catch wallpaper changes made in System Settings.
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.refresh() }
+        // A new choice in System Settings shows Apple's own wallpaper at once. Notice it quickly,
+        // so the corners and covers don't sit on a menu bar that isn't black yet.
+        Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in self?.checkStore() }
 
         refresh()
 
@@ -165,7 +185,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggleHide() {
         enabled.toggle()
-        failed.removeAll()
+        observed.removeAll()
+        retryAfter.removeAll()
         refresh()
     }
 
@@ -211,74 +232,216 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Core
 
     private func refresh() {
+        for screen in NSScreen.screens where screen.safeAreaInsets.top > 0 {
+            updateWallpaper(on: screen)
+        }
+        updateOverlays()
+        fullScreenChecked = .distantPast // a space or app change: look again now
+        layoutMenuCovers() // catches menus that change while an app is open
+        infoItem.title = statusText
+    }
+
+    /// Corners and covers only make sense on a black menu bar: draw them only on screens
+    /// whose desktop is already the picture with the strip.
+    private func updateOverlays() {
+        stripScreens = Set(NSScreen.screens.filter(hasStrip).map(screenID))
         updateCorners()
         updateMenuCovers()
         updateFullScreenCovers()
-        fullScreenChecked = .distantPast // a space or app change: look again now
-        layoutMenuCovers() // catches menus that change while an app is open
-        var problem = false
-        let ws = NSWorkspace.shared
+    }
 
-        for screen in NSScreen.screens {
-            guard screen.safeAreaInsets.top > 0 else { continue } // only screens with a notch
-            guard let current = ws.desktopImageURL(for: screen) else { continue }
-            let key = screenKey(screen)
-            let size = pixelSize(screen)
-            let sizeTag = "-\(size.w)x\(size.h)-"
+    private func hasStrip(_ screen: NSScreen) -> Bool {
+        guard enabled, screen.safeAreaInsets.top > 0,
+              let url = WallpaperSelection.current(for: screen)?.sourceURL, isGenerated(url) else { return false }
+        return saved[url.path]?.decorated == true
+    }
 
-            if enabled {
-                var source = current
-                if isGenerated(current) {
-                    // Already ours. Redo it only if the resolution changed.
-                    if current.lastPathComponent.contains(sizeTag) { continue }
-                    guard let orig = originals[current.path] else { continue }
-                    source = URL(fileURLWithPath: orig)
-                }
-                if failed[key] == source.path { problem = true; continue }
+    private func stripped(_ screens: [NSScreen]) -> [NSScreen] {
+        screens.filter { stripScreens.contains(screenID($0)) }
+    }
 
-                if let out = render(original: source, screen: screen, key: key) {
-                    var map = originals
-                    map[out.path] = source.path
-                    originals = map
-                    setWallpaper(out, on: screen)
-                    failed[key] = nil
-                } else {
-                    failed[key] = source.path
-                    problem = true
-                }
-            } else if isGenerated(current), let orig = originals[current.path],
-                      FileManager.default.fileExists(atPath: orig) {
-                setWallpaper(URL(fileURLWithPath: orig), on: screen)
-            }
+    @objc private func allowCapture() {
+        if !CGRequestScreenCaptureAccess(), let settings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+            NSWorkspace.shared.open(settings)
+        }
+        retryAfter.removeAll()
+        refresh()
+    }
+
+    private func checkStore() {
+        let url = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/com.apple.wallpaper/Store/Index.plist")
+        let date = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        guard let date, date != storeChecked else { return }
+        let first = storeChecked == nil
+        storeChecked = date
+        if !first { updateOverlays() }
+    }
+
+    private func updateWallpaper(on screen: NSScreen) {
+        guard let current = WallpaperSelection.current(for: screen) else {
+            statusText = "Waiting for the current wallpaper"
+            return
+        }
+        let scope = current.scopeKey
+        guard !inFlight.contains(scope) else { return }
+        let currentURL = current.sourceURL
+        let generated = currentURL.map(isGenerated) ?? false
+        let previous = currentURL.flatMap { generated ? saved[$0.path] : nil }
+        if !enabled && !generated {
+            statusText = "Off"
+            return
         }
 
-        if problem {
-            infoItem.title = "Can't read this wallpaper, pick a regular image"
+        let source: WallpaperSelection
+        if let previous, let original = previous.selection.refreshed(for: screen, currentCopy: current) {
+            source = original
+        } else if generated {
+            // Migrate old records only when their source was a real picture. Version 1.0
+            // recorded a fallback desktop URL for many unrelated native wallpapers.
+            guard let path = currentURL?.path,
+                  let originalPath = defaults.dictionary(forKey: "originals")?[path] as? String,
+                  let original = WallpaperSelection.legacyImage(URL(fileURLWithPath: originalPath),
+                                                               display: current.displayKey, space: current.spaceID) else {
+                statusText = "Select your original wallpaper in System Settings"
+                return
+            }
+            source = original
         } else {
-            infoItem.title = enabled ? "Menu bar is black" : "Off"
+            source = current
+        }
+        if !enabled, source.provider == "com.apple.wallpaper.choice.image", let url = source.sourceURL {
+            statusText = setWallpaper(url, on: screen) ? "Off" : "Couldn’t restore the wallpaper"
+            updateOverlays()
+            return
+        }
+
+        let size = pixelSize(screen)
+        let fileDate = source.sourceURL.flatMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
+        let identity = [source.key, String(size.w), String(size.h), String(Double(menuBarHeight(screen))),
+                        String(fileDate?.timeIntervalSince1970 ?? 0)].joined(separator: "|")
+        let digest = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+        if let previous, previous.decorated == enabled, previous.renderKey == digest {
+            statusText = enabled ? "Menu bar is black" : "Off"
+            return
+        }
+        let wanted = current.key + "|" + digest + "|" + String(enabled)
+        if observed[scope]?.key != wanted {
+            observed[scope] = (wanted, Date())
+            retryAfter[scope] = nil
+            captureItem.isHidden = true
+            return
+        }
+        guard let sample = observed[scope], Date().timeIntervalSince(sample.time) >= 1,
+              Date() >= (retryAfter[scope] ?? .distantPast) else { return }
+
+        let decorate = enabled
+        inFlight.insert(scope)
+        Task { @MainActor in
+            defer { self.inFlight.remove(scope) }
+            func stillSelected() -> Bool {
+                guard self.enabled == decorate, let latest = WallpaperSelection.current(for: screen) else { return false }
+                return latest.isSameChoice(as: current) && source.refreshed(for: screen)?.key == source.key
+            }
+            do {
+                let clean = self.outputDir.appendingPathComponent("wallpaper-" + digest + ".png")
+                let output = decorate ? self.outputDir.appendingPathComponent("notch-" + digest + ".png") : clean
+                if !FileManager.default.fileExists(atPath: output.path) || !FileManager.default.fileExists(atPath: clean.path) {
+                    let image: NSImage
+                    if let fromProvider = await source.renderedImage() {
+                        image = fromProvider
+                    } else if let previous, previous.selection.variant == source.variant, let storedImage = NSImage(contentsOf: previous.cleanURL) {
+                        image = storedImage
+                    } else {
+                        // A missing image or downloading aerial leaves the previous picture visible.
+                        // Only snapshot a wallpaper that macOS draws live and has no picture of.
+                        guard !generated, source.needsCapture,
+                              let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
+                            throw CocoaError(.fileReadUnknown)
+                        }
+                        if !CGPreflightScreenCaptureAccess() {
+                            // Ask once, only when such a wallpaper is chosen; the menu item asks again later.
+                            if !self.askedForCapture {
+                                self.askedForCapture = true
+                                CGRequestScreenCaptureAccess()
+                            }
+                            throw WallpaperSnapshot.Failure.permissionRequired
+                        }
+                        guard stillSelected() else { return }
+                        image = try await WallpaperSnapshot.capture(for: id.uint32Value)
+                    }
+                    // The selection can change during decoding or capture. Never cache
+                    // the new wallpaper's pixels under the previous wallpaper's key.
+                    guard stillSelected() else { return }
+                    guard self.render(image: image, screen: screen, to: clean, decorate: false,
+                                      stretch: source.provider == "com.apple.wallpaper.choice.aerials") else { throw CocoaError(.fileWriteUnknown) }
+                    if decorate {
+                        guard self.render(image: image, screen: screen, to: output, decorate: true,
+                                          stretch: source.provider == "com.apple.wallpaper.choice.aerials") else { throw CocoaError(.fileWriteUnknown) }
+                    }
+                }
+                // Rendering can outlive the selection.
+                guard stillSelected() else { return }
+                var records = self.saved
+                records[clean.path] = SavedPicture(selection: source, cleanURL: clean, decorated: false, renderKey: digest)
+                records[output.path] = SavedPicture(selection: source, cleanURL: clean, decorated: decorate, renderKey: digest)
+                self.saved = records
+                guard self.setWallpaper(output, on: screen) else { throw CocoaError(.fileWriteUnknown) }
+                self.prunePictures(keeping: [output.path, clean.path])
+                self.retryAfter[scope] = Date(timeIntervalSinceNow: 5)
+                self.captureItem.isHidden = true
+                self.statusText = decorate ? "Menu bar is black" : "Off"
+                self.updateOverlays()
+            } catch {
+                let missingPermission = (error as? WallpaperSnapshot.Failure) == .permissionRequired
+                self.captureItem.isHidden = !missingPermission
+                self.statusText = missingPermission ? "This wallpaper needs screen recording access" : "Couldn’t apply the notch strip"
+                self.retryAfter[scope] = Date(timeIntervalSinceNow: 15)
+            }
+            self.infoItem.title = self.statusText
         }
     }
 
-    private func render(original: URL, screen: NSScreen, key: String) -> URL? {
-        guard let src = NSImage(contentsOf: original) else { return nil }
+    // Store at most thirty recent image pairs in addition to pictures still in use
+    // by other displays or Spaces. Clean images also serve as the off-state desktop.
+    private func prunePictures(keeping current: Set<String>) {
+        var records = saved
+        let groups = Dictionary(grouping: records.keys, by: { records[$0]!.cleanURL.path })
+        guard groups.count > 30, let configured = WallpaperSelection.configuredImagePaths() else { return }
+        let protected = configured.union(current)
+        func modified(_ path: String) -> Date {
+            (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+        }
+        let byRecency = groups.keys.sorted { modified($0) > modified($1) }
+        for clean in byRecency.dropFirst(30) {
+            guard let paths = groups[clean], protected.isDisjoint(with: paths) else { continue }
+            for path in paths {
+                let url = URL(fileURLWithPath: path)
+                guard isGenerated(url), url.pathExtension == "png" else { continue }
+                if !FileManager.default.fileExists(atPath: path) || (try? FileManager.default.removeItem(at: url)) != nil {
+                    records.removeValue(forKey: path)
+                }
+            }
+        }
+        saved = records
+    }
 
+    private func render(image src: NSImage, screen: NSScreen, to output: URL, decorate: Bool, stretch: Bool) -> Bool {
         // Use the image's real pixel size, not its point size.
         var sw = src.size.width, sh = src.size.height
         if let best = src.representations.max(by: { $0.pixelsWide < $1.pixelsWide }), best.pixelsWide > 0 {
             sw = CGFloat(best.pixelsWide); sh = CGFloat(best.pixelsHigh)
         }
-        guard sw > 0, sh > 0 else { return nil }
+        guard sw > 0, sh > 0 else { return false }
 
         let (w, h) = pixelSize(screen)
         guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h,
                                          bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return false }
         rep.size = NSSize(width: w, height: h) // draw in pixel units
 
+        guard let ctx = NSGraphicsContext(bitmapImageRep: rep) else { return false }
         NSGraphicsContext.saveGraphicsState()
-        guard let ctx = NSGraphicsContext(bitmapImageRep: rep) else {
-            NSGraphicsContext.restoreGraphicsState(); return nil
-        }
         NSGraphicsContext.current = ctx
         ctx.imageInterpolation = .high
 
@@ -288,50 +451,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         // Fill the screen like macOS does by default (scale to fill, centered).
         let s = max(CGFloat(w) / sw, CGFloat(h) / sh)
-        let dw = sw * s, dh = sh * s
+        let dw = stretch ? CGFloat(w) : sw * s, dh = stretch ? CGFloat(h) : sh * s
         src.draw(in: NSRect(x: (CGFloat(w) - dw) / 2, y: (CGFloat(h) - dh) / 2, width: dw, height: dh),
                  from: .zero, operation: .copy, fraction: 1)
 
         // The black strip. +1pt so there's never a hairline of wallpaper showing.
         let bar = (menuBarHeight(screen) + 1) * screen.backingScaleFactor
-        NSColor.black.setFill()
-        NSRect(x: 0, y: CGFloat(h) - bar, width: CGFloat(w), height: bar).fill()
+        if decorate {
+            NSColor.black.setFill()
+            NSRect(x: 0, y: CGFloat(h) - bar, width: CGFloat(w), height: bar).fill()
+        }
 
         NSGraphicsContext.restoreGraphicsState()
 
-        guard let data = rep.representation(using: .png, properties: [:]) else { return nil }
-        // Unique name every time; macOS caches wallpapers by URL.
-        let stamp = Int(Date().timeIntervalSince1970 * 1000)
-        let out = outputDir.appendingPathComponent("\(key)-\(w)x\(h)-\(stamp).png")
-        do { try data.write(to: out) } catch { return nil }
-        prune()
-        return out
+        guard let data = rep.representation(using: .png, properties: [:]) else { return false }
+        do { try data.write(to: output, options: .atomic); return true } catch { return false }
     }
 
-    private func setWallpaper(_ url: URL, on screen: NSScreen) {
+    private func setWallpaper(_ url: URL, on screen: NSScreen) -> Bool {
         let options: [NSWorkspace.DesktopImageOptionKey: Any] = [
             .imageScaling: NSNumber(value: NSImageScaling.scaleProportionallyUpOrDown.rawValue),
             .allowClipping: true,
         ]
-        try? NSWorkspace.shared.setDesktopImageURL(url, for: screen, options: options)
-    }
-
-    /// Keep the 30 newest generated images (each Space can use one).
-    private func prune() {
-        let fm = FileManager.default
-        guard let files = try? fm.contentsOfDirectory(at: outputDir, includingPropertiesForKeys: [.creationDateKey]) else { return }
-        let sorted = files.sorted {
-            let a = (try? $0.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
-            let b = (try? $1.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
-            return a > b
+        do {
+            try NSWorkspace.shared.setDesktopImageURL(url, for: screen, options: options)
+            return true
+        } catch {
+            return false
         }
-        guard sorted.count > 30 else { return }
-        var map = originals
-        for old in sorted.dropFirst(30) {
-            try? fm.removeItem(at: old)
-            map[old.path] = nil
-        }
-        originals = map
     }
 
     // MARK: - Rounded corners
@@ -339,7 +486,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Small click-through black windows that round off the area just below the menu bar.
     private func updateCorners() {
         let r = enabled ? cornerRadius : 0
-        let screens = NSScreen.screens.filter { $0.safeAreaInsets.top > 0 }
+        let screens = stripped(NSScreen.screens)
         let sig = "\(r)|" + screens.map { "\($0.frame)|\(menuBarHeight($0))" }.joined(separator: ";")
         guard sig != cornerSignature else { return }
         cornerSignature = sig
@@ -381,7 +528,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var sides: [Side] = []
         if enabled && hideMenus { sides.append(.left) }
         if enabled && hideIcons { sides.append(.right) }
-        let screens = NSScreen.screens.filter { $0.safeAreaInsets.top > 0 }
+        let screens = stripped(NSScreen.screens)
         let sig = "\(sides)|" + screens.map { "\($0.frame)|\(menuBarHeight($0))" }.joined(separator: ";")
         guard sig != menuCoverSignature else { return }
         menuCoverSignature = sig
@@ -440,7 +587,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// and fades back in while the pointer is in it. On desktops this cover stays invisible.
     private func updateFullScreenCovers() {
         let on = enabled && fadeFullScreen
-        let screens = NSScreen.screens.filter { $0.safeAreaInsets.top > 0 }
+        let screens = stripped(NSScreen.screens)
         let sig = "\(on)|" + screens.map { "\($0.frame)|\(menuBarHeight($0))" }.joined(separator: ";")
         guard sig != fullScreenSignature else { return }
         fullScreenSignature = sig
@@ -612,7 +759,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Helpers
 
     private func isGenerated(_ url: URL) -> Bool {
-        url.standardizedFileURL.path.hasPrefix(outputDir.standardizedFileURL.path)
+        url.standardizedFileURL.deletingLastPathComponent() == outputDir.standardizedFileURL
+    }
+
+    private func screenID(_ screen: NSScreen) -> String {
+        let n = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+        return "display\(n?.uint32Value ?? 0)"
     }
 
     private func menuBarHeight(_ screen: NSScreen) -> CGFloat {
@@ -624,10 +776,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return (Int((screen.frame.width * s).rounded()), Int((screen.frame.height * s).rounded()))
     }
 
-    private func screenKey(_ screen: NSScreen) -> String {
-        let n = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
-        return "display\(n?.uint32Value ?? 0)"
-    }
+
 }
 
 /// Draws the black fillet for one corner (the square minus a quarter circle).
