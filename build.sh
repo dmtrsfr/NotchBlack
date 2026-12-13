@@ -43,5 +43,15 @@ cat > "$APP/Contents/Info.plist" <<'EOF'
 </plist>
 EOF
 
-codesign --force --sign - "$APP"
+# A stable signing identity keeps the Accessibility grant across rebuilds; an ad-hoc
+# signature changes with every build, and macOS then ignores the old grant.
+# Set NOTCHBLACK_SIGN_IDENTITY to choose one; otherwise the first code-signing identity is used.
+IDENTITY="${NOTCHBLACK_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' 'NF>1{print $2; exit}')}"
+if [ -n "$IDENTITY" ]; then
+    codesign --force --sign "$IDENTITY" "$APP"
+    echo "Signed with: $IDENTITY"
+else
+    codesign --force --sign - "$APP"
+    echo "Signed ad-hoc: grant Accessibility again after each rebuild (menu: Accessibility, click to fix)."
+fi
 echo "Built $APP"
