@@ -53,6 +53,7 @@ Click the menu bar icon to open the menu:
 | Hide App Menus | Hides the app menus until you hover left of the notch |
 | Hide Menu Bar Icons | Hides status icons, except Control Center and the clock, until you hover right of the notch |
 | Launch at Login | Starts NotchBlack automatically. The app must be in `/Applications`. |
+| Hide This Icon After 30 Seconds | Removes NotchBlack's own icon from the menu bar 30 seconds after launch or after you close its menu. The app keeps running. Open NotchBlack again from Applications or Spotlight to bring the icon back. |
 | Accessibility | Shows whether Accessibility access is on. Click it to fix. |
 | Allow wallpaper capture… *(only with a live wallpaper)* | Appears if you choose a live wallpaper, such as Sequoia, but declined Screen Recording access. Click it to grant access. |
 

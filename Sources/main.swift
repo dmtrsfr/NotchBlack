@@ -27,6 +27,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var fullScreenCovers: [(window: NSWindow, bar: NSRect, screen: NSScreen)] = []
     private var fullScreenSignature = ""
     private var fullScreenTimer: Timer?
+    private let ownIconItem = NSMenuItem(title: "Hide This Icon After 30 Seconds", action: #selector(toggleOwnIcon), keyEquivalent: "")
+    private var ownIconTimer: Timer?
     private var inFullScreen = false
     private var stripScreens = Set<String>() // notched screens whose desktop already shows the black strip
     private var storeChecked: Date?
@@ -78,6 +80,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         set { defaults.set(newValue, forKey: "fadeFullScreen") }
     }
 
+    private var hideOwnIcon: Bool {
+        get { defaults.bool(forKey: "hideOwnIcon") }
+        set { defaults.set(newValue, forKey: "hideOwnIcon") }
+    }
+
     private let outputDir: URL = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let dir = base.appendingPathComponent("NotchBlack", isDirectory: true)
@@ -123,6 +130,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         axItem.target = self
         menu.addItem(axItem)
         menu.addItem(loginItem)
+        ownIconItem.target = self
+        menu.addItem(ownIconItem)
         menu.addItem(.separator())
         menu.addItem(infoItem)
         captureItem.target = self
@@ -131,6 +140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit NotchBlack", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         statusItem.menu = menu
+        showOwnIcon()
 
         let ws = NSWorkspace.shared.notificationCenter
         ws.addObserver(self, selector: #selector(somethingChanged(_:)), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
@@ -154,7 +164,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if hideMenus || hideIcons { askForAccessibility() }
     }
 
+    /// Opening NotchBlack again (Finder, Spotlight, Launchpad) brings a hidden icon back.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showOwnIcon()
+        return false
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        showOwnIcon() // start counting again once the menu is closed
+    }
+
+    /// Shows the menu bar icon and, if asked to, hides it again after a while.
+    private func showOwnIcon() {
+        ownIconTimer?.invalidate()
+        ownIconTimer = nil
+        // macOS remembers a hidden status item across launches: always start visible.
+        statusItem.isVisible = true
+        guard hideOwnIcon else { return }
+        ownIconTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: false) { [weak self] _ in
+            self?.statusItem.isVisible = false
+        }
+    }
+
     func menuWillOpen(_ menu: NSMenu) {
+        ownIconTimer?.invalidate() // never hide the icon under an open menu
+        ownIconItem.state = hideOwnIcon ? .on : .off
         toggleItem.state = enabled ? .on : .off
         cornersItem.isEnabled = enabled
         menusItem.isEnabled = enabled
@@ -206,6 +240,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         fadeFullScreen.toggle()
         if fadeFullScreen { askForAccessibility() }
         updateFullScreenCovers()
+    }
+
+    @objc private func toggleOwnIcon() {
+        hideOwnIcon.toggle()
+        showOwnIcon()
+        guard hideOwnIcon else { return }
+        let alert = NSAlert()
+        alert.messageText = "The icon will hide after 30 seconds"
+        alert.informativeText = "NotchBlack keeps running. To get the icon back, open NotchBlack again from Applications or Spotlight."
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
     }
 
     @objc private func pickCorners(_ sender: NSMenuItem) {
